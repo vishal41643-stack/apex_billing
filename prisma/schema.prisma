@@ -1,0 +1,652 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// -------------------------------------------------------------
+// 1. Organization & Access Domain
+// -------------------------------------------------------------
+
+model Restaurant {
+  id          String   @id @default(uuid())
+  legalName   String   @map("legal_name")
+  tradeName   String   @map("trade_name")
+  gstin       String?
+  phone       String
+  email       String?
+  address     String?
+  currency    String   @default("INR")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  branches    Branch[]
+
+  @@map("restaurants")
+}
+
+model Branch {
+  id              String   @id @default(uuid())
+  restaurantId    String   @map("restaurant_id")
+  branchCode      String   @map("branch_code")
+  branchName      String   @map("branch_name")
+  address         String
+  phone           String
+  gstinOverride   String?  @map("gstin_override")
+  fssaiNumber     String?  @map("fssai_number")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  restaurant      Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  terminals       Terminal[]
+  userRoles       UserRole[]
+  categories      MenuCategory[]
+  items           MenuItem[]
+  invoices        Invoice[]
+  payments        Payment[]
+  shifts          CashShift[]
+  auditLogs       AuditLog[]
+  settings        SystemSetting[]
+  customers       Customer[]
+  sequences       InvoiceSequence[]
+  heldBills       HeldBill[]
+
+  @@unique([restaurantId, branchCode])
+  @@map("branches")
+}
+
+model User {
+  id            String   @id @default(uuid())
+  username      String   @unique
+  email         String?  @unique
+  passwordHash  String   @map("password_hash")
+  fullName      String   @map("full_name")
+  phone         String?
+  isActive      Boolean  @default(true) @map("is_active")
+  lastLoginAt   DateTime? @map("last_login_at")
+  failedLogins  Int      @default(0) @map("failed_logins")
+  lockedUntil   DateTime? @map("locked_until")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  userRoles           UserRole[]
+  sessions            Session[]
+  invoicesCreated     Invoice[]            @relation("InvoiceCashier")
+  invoicesCancelled   Invoice[]            @relation("InvoiceCancelledBy")
+  paymentsAccepted    Payment[]
+  shiftsOperated      CashShift[]          @relation("ShiftCashier")
+  shiftsApproved      CashShift[]          @relation("ShiftManager")
+  cashMovements       CashMovement[]
+  auditLogs           AuditLog[]           @relation("AuditUser")
+  supervisorAudits    AuditLog[]           @relation("AuditSupervisor")
+  overridesRequested  SupervisorOverride[] @relation("OverrideCashier")
+  overridesApproved   SupervisorOverride[] @relation("OverrideManager")
+  refundsProcessed    RefundRecord[]       @relation("RefundProcessedBy")
+  refundsApproved     RefundRecord[]       @relation("RefundApprovedBy")
+
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   @unique // e.g. ADMIN, MANAGER, CASHIER
+  description String?
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  key         String   @unique // e.g. pos:create_invoice, pos:cancel_invoice, reports:view
+  module      String   // e.g. POS, BILLING, REPORTS, SHIFTS
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid())
+  roleId       String   @map("role_id")
+  permissionId String   @map("permission_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  roleId    String   @map("role_id")
+  branchId  String   @map("branch_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId, branchId])
+  @@map("user_roles")
+}
+
+model Terminal {
+  id              String   @id @default(uuid())
+  branchId        String   @map("branch_id")
+  terminalCode    String   @map("terminal_code") // e.g. "COUNTER-01"
+  hardwareUuid    String   @unique @map("hardware_uuid")
+  terminalName    String   @map("terminal_name")
+  ipAddress       String?  @map("ip_address")
+  defaultPrinter  String?  @map("default_printer") // e.g. "192.168.1.150:9100" or Windows printer name
+  printerType     String   @default("ESC_POS_NETWORK") @map("printer_type") // ESC_POS_NETWORK, ESC_POS_USB, WINDOWS_SPOOLER
+  printerPaperWidth Int    @default(80) @map("printer_paper_width") // 80 or 58 (mm)
+  isActive        Boolean  @default(true) @map("is_active")
+  lastHeartbeatAt DateTime? @map("last_heartbeat_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  branch          Branch    @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  invoices        Invoice[]
+  shifts          CashShift[]
+  auditLogs       AuditLog[]
+
+  @@unique([branchId, terminalCode])
+  @@map("terminals")
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  refreshTokenHash String @unique @map("refresh_token_hash")
+  ipAddress    String?  @map("ip_address")
+  userAgent    String?  @map("user_agent")
+  expiresAt    DateTime @map("expires_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+// -------------------------------------------------------------
+// 2. Menu & Pricing Domain
+// -------------------------------------------------------------
+
+model MenuCategory {
+  id           String   @id @default(uuid())
+  branchId     String   @map("branch_id")
+  name         String
+  displayOrder Int      @default(0) @map("display_order")
+  colorCode    String?  @default("#3B82F6") @map("color_code")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  branch       Branch     @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  items        MenuItem[]
+
+  @@unique([branchId, name])
+  @@map("menu_categories")
+}
+
+model MenuItem {
+  id           String   @id @default(uuid())
+  branchId     String   @map("branch_id")
+  categoryId   String   @map("category_id")
+  name         String
+  shortCode    String?  @map("short_code") // e.g. "BUR01"
+  barcode      String?
+  description  String?
+  basePrice    Decimal  @map("base_price") @db.Decimal(14, 4)
+  hsnCode      String?  @default("996331") @map("hsn_code") // Standard Restaurant F&B SAC code
+  taxRate      Decimal  @default(5.0) @map("tax_rate") @db.Decimal(6, 4) // e.g. 5.0000 %
+  isAvailable  Boolean  @default(true) @map("is_available")
+  displayOrder Int      @default(0) @map("display_order")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  branch       Branch       @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  category     MenuCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  variants     ItemVariant[]
+
+  @@unique([branchId, shortCode])
+  @@index([branchId, categoryId])
+  @@map("menu_items")
+}
+
+model ItemVariant {
+  id           String   @id @default(uuid())
+  menuItemId   String   @map("menu_item_id")
+  name         String   // e.g. "Regular", "Large", "500ml"
+  price        Decimal  @db.Decimal(14, 4)
+  isAvailable  Boolean  @default(true) @map("is_available")
+  displayOrder Int      @default(0) @map("display_order")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  menuItem     MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@unique([menuItemId, name])
+  @@map("item_variants")
+}
+
+// -------------------------------------------------------------
+// 3. Customer Domain
+// -------------------------------------------------------------
+
+model Customer {
+  id             String   @id @default(uuid())
+  branchId       String   @map("branch_id")
+  phone          String
+  name           String?
+  email          String?
+  gstin          String?  // For B2B customer invoices
+  billingAddress String?  @map("billing_address")
+  totalOrders    Int      @default(0) @map("total_orders")
+  totalSpent     Decimal  @default(0.0) @map("total_spent") @db.Decimal(14, 4)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  branch         Branch    @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  invoices       Invoice[]
+
+  @@unique([branchId, phone])
+  @@index([phone])
+  @@map("customers")
+}
+
+// -------------------------------------------------------------
+// 4. Billing & Invoicing Domain
+// -------------------------------------------------------------
+
+enum OrderType {
+  DINE_IN
+  TAKEAWAY
+  DELIVERY
+}
+
+enum InvoiceStatus {
+  DRAFT
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+}
+
+enum DiscountType {
+  PERCENT
+  FLAT
+}
+
+model Invoice {
+  id                  String        @id @default(uuid())
+  branchId            String        @map("branch_id")
+  terminalId          String        @map("terminal_id")
+  cashierUserId       String        @map("cashier_user_id")
+  customerId          String?       @map("customer_id")
+  cashShiftId         String?       @map("cash_shift_id")
+
+  invoiceNumber       String        @map("invoice_number") // e.g. "INV-2026-000001"
+  financialYear       String        @map("financial_year") // e.g. "2026-2027"
+  orderType           OrderType     @default(TAKEAWAY) @map("order_type")
+  tableOrTokenLabel   String?       @map("table_or_token_label") // e.g. "Table 4" or "Token #15"
+
+  // Financial figures (Decimal-safe 14, 4)
+  subtotalAmount      Decimal       @map("subtotal_amount") @db.Decimal(14, 4)
+  discountType        DiscountType? @map("discount_type")
+  discountPercent     Decimal?      @map("discount_percent") @db.Decimal(6, 4)
+  discountAmount      Decimal       @default(0.0) @map("discount_amount") @db.Decimal(14, 4)
+  discountReason      String?       @map("discount_reason")
+  
+  taxableAmount       Decimal       @map("taxable_amount") @db.Decimal(14, 4)
+  cgstAmount          Decimal       @default(0.0) @map("cgst_amount") @db.Decimal(14, 4)
+  sgstAmount          Decimal       @default(0.0) @map("sgst_amount") @db.Decimal(14, 4)
+  igstAmount          Decimal       @default(0.0) @map("igst_amount") @db.Decimal(14, 4)
+  serviceChargeAmount Decimal       @default(0.0) @map("service_charge_amount") @db.Decimal(14, 4)
+  roundOffAmount      Decimal       @default(0.0) @map("round_off_amount") @db.Decimal(14, 4)
+  finalTotalAmount    Decimal       @map("final_total_amount") @db.Decimal(14, 4)
+  paidAmount          Decimal       @default(0.0) @map("paid_amount") @db.Decimal(14, 4)
+  balanceAmount       Decimal       @default(0.0) @map("balance_amount") @db.Decimal(14, 4)
+
+  status              InvoiceStatus @default(UNPAID)
+  notes               String?
+  reprintCount        Int           @default(0) @map("reprint_count")
+
+  // Cancellation tracking
+  cancelledAt         DateTime?     @map("cancelled_at")
+  cancelledReason     String?       @map("cancelled_reason")
+  cancelledByUserId   String?       @map("cancelled_by_user_id")
+
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  branch              Branch        @relation(fields: [branchId], references: [id])
+  terminal            Terminal      @relation(fields: [terminalId], references: [id])
+  cashier             User          @relation("InvoiceCashier", fields: [cashierUserId], references: [id])
+  customer            Customer?     @relation(fields: [customerId], references: [id])
+  cashShift           CashShift?    @relation(fields: [cashShiftId], references: [id])
+  cancelledBy         User?         @relation("InvoiceCancelledBy", fields: [cancelledByUserId], references: [id])
+
+  lineItems           InvoiceLineItem[]
+  taxBreakdowns       InvoiceTaxBreakdown[]
+  allocations         InvoicePaymentAllocation[]
+  refunds             RefundRecord[]
+
+  @@unique([branchId, invoiceNumber])
+  @@index([branchId, status])
+  @@index([branchId, createdAt])
+  @@map("invoices")
+}
+
+model InvoiceLineItem {
+  id                  String   @id @default(uuid())
+  invoiceId           String   @map("invoice_id")
+  menuItemId          String?  @map("menu_item_id")
+  
+  // Snapshots at time of sale
+  itemNameSnapshot    String   @map("item_name_snapshot")
+  variantNameSnapshot String?  @map("variant_name_snapshot")
+  hsnCodeSnapshot     String?  @map("hsn_code_snapshot")
+  quantity            Decimal  @db.Decimal(10, 3)
+  unitPriceSnapshot   Decimal  @map("unit_price_snapshot") @db.Decimal(14, 4)
+  discountAmount      Decimal  @default(0.0) @map("discount_amount") @db.Decimal(14, 4)
+  taxableAmount       Decimal  @map("taxable_amount") @db.Decimal(14, 4)
+  
+  // Taxes
+  taxRateSnapshot     Decimal  @map("tax_rate_snapshot") @db.Decimal(6, 4)
+  cgstRate            Decimal  @default(0.0) @map("cgst_rate") @db.Decimal(6, 4)
+  cgstAmount          Decimal  @default(0.0) @map("cgst_amount") @db.Decimal(14, 4)
+  sgstRate            Decimal  @default(0.0) @map("sgst_rate") @db.Decimal(6, 4)
+  sgstAmount          Decimal  @default(0.0) @map("sgst_amount") @db.Decimal(14, 4)
+  igstRate            Decimal  @default(0.0) @map("igst_rate") @db.Decimal(6, 4)
+  igstAmount          Decimal  @default(0.0) @map("igst_amount") @db.Decimal(14, 4)
+  
+  lineTotal           Decimal  @map("line_total") @db.Decimal(14, 4)
+  notes               String?
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  invoice             Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("invoice_line_items")
+}
+
+model InvoiceTaxBreakdown {
+  id             String   @id @default(uuid())
+  invoiceId      String   @map("invoice_id")
+  taxRate        Decimal  @map("tax_rate") @db.Decimal(6, 4)
+  taxableAmount  Decimal  @map("taxable_amount") @db.Decimal(14, 4)
+  cgstAmount     Decimal  @default(0.0) @map("cgst_amount") @db.Decimal(14, 4)
+  sgstAmount     Decimal  @default(0.0) @map("sgst_amount") @db.Decimal(14, 4)
+  igstAmount     Decimal  @default(0.0) @map("igst_amount") @db.Decimal(14, 4)
+  totalTaxAmount Decimal  @map("total_tax_amount") @db.Decimal(14, 4)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  invoice        Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@unique([invoiceId, taxRate])
+  @@map("invoice_tax_breakdowns")
+}
+
+model InvoiceSequence {
+  id            String   @id @default(uuid())
+  branchId      String   @map("branch_id")
+  financialYear String   @map("financial_year") // e.g. "2026-2027"
+  prefix        String   @default("INV") // e.g. "INV"
+  lastNumber    Int      @default(0) @map("last_number")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  branch        Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, financialYear, prefix])
+  @@map("invoice_sequences")
+}
+
+model HeldBill {
+  id                String   @id @default(uuid())
+  branchId          String   @map("branch_id")
+  terminalId        String   @map("terminal_id")
+  cashierUserId     String   @map("cashier_user_id")
+  customerPhone     String?  @map("customer_phone")
+  customerName      String?  @map("customer_name")
+  tableOrTokenLabel String?  @map("table_or_token_label")
+  orderType         OrderType @default(TAKEAWAY) @map("order_type")
+  cartDataJson      String   @map("cart_data_json") // Complete serialised cart items
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  branch            Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([branchId, terminalId])
+  @@map("held_bills")
+}
+
+// -------------------------------------------------------------
+// 5. Payment & Settlement Domain
+// -------------------------------------------------------------
+
+enum PaymentMethod {
+  CASH
+  UPI
+  CARD
+  CREDIT
+}
+
+enum PaymentStatus {
+  SUCCESS
+  PENDING
+  FAILED
+  REFUNDED
+}
+
+model Payment {
+  id                   String        @id @default(uuid())
+  branchId             String        @map("branch_id")
+  cashierUserId        String        @map("cashier_user_id")
+  paymentMethod        PaymentMethod @map("payment_method")
+  amount               Decimal       @db.Decimal(14, 4)
+  status               PaymentStatus @default(SUCCESS)
+  transactionReference String?       @map("transaction_reference") // UPI UTR or Card Auth Code
+  paymentGatewayOrder  String?       @map("payment_gateway_order")
+  notes                String?
+  createdAt            DateTime      @default(now()) @map("created_at")
+
+  branch               Branch        @relation(fields: [branchId], references: [id])
+  cashier              User          @relation(fields: [cashierUserId], references: [id])
+  allocations          InvoicePaymentAllocation[]
+  refunds              RefundRecord[]
+
+  @@index([branchId, createdAt])
+  @@map("payments")
+}
+
+model InvoicePaymentAllocation {
+  id        String   @id @default(uuid())
+  invoiceId String   @map("invoice_id")
+  paymentId String   @map("payment_id")
+  amount    Decimal  @db.Decimal(14, 4)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  payment   Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@unique([invoiceId, paymentId])
+  @@map("invoice_payment_allocations")
+}
+
+model RefundRecord {
+  id                 String   @id @default(uuid())
+  paymentId          String   @map("payment_id")
+  invoiceId          String   @map("invoice_id")
+  amount             Decimal  @db.Decimal(14, 4)
+  reason             String
+  approvedByUserId   String   @map("approved_by_user_id")
+  processedByUserId  String   @map("processed_by_user_id")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  payment            Payment  @relation(fields: [paymentId], references: [id])
+  invoice            Invoice  @relation(fields: [invoiceId], references: [id])
+  approvedBy         User     @relation("RefundApprovedBy", fields: [approvedByUserId], references: [id])
+  processedBy        User     @relation("RefundProcessedBy", fields: [processedByUserId], references: [id])
+
+  @@index([invoiceId])
+  @@map("refund_records")
+}
+
+// -------------------------------------------------------------
+// 6. Cash Register & Shift Domain
+// -------------------------------------------------------------
+
+enum ShiftStatus {
+  OPEN
+  CLOSED
+}
+
+enum CashMovementType {
+  PAY_IN
+  PAY_OUT
+}
+
+model CashShift {
+  id                 String      @id @default(uuid())
+  branchId           String      @map("branch_id")
+  terminalId         String      @map("terminal_id")
+  cashierUserId      String      @map("cashier_user_id")
+  
+  openedAt           DateTime    @default(now()) @map("opened_at")
+  closedAt           DateTime?   @map("closed_at")
+  status             ShiftStatus @default(OPEN)
+
+  openingFloat       Decimal     @map("opening_float") @db.Decimal(14, 4)
+  totalCashSales     Decimal     @default(0.0) @map("total_cash_sales") @db.Decimal(14, 4)
+  totalUpiSales      Decimal     @default(0.0) @map("total_upi_sales") @db.Decimal(14, 4)
+  totalCardSales     Decimal     @default(0.0) @map("total_card_sales") @db.Decimal(14, 4)
+  totalPayIn         Decimal     @default(0.0) @map("total_pay_in") @db.Decimal(14, 4)
+  totalPayOut        Decimal     @default(0.0) @map("total_pay_out") @db.Decimal(14, 4)
+  totalCashRefunds   Decimal     @default(0.0) @map("total_cash_refunds") @db.Decimal(14, 4)
+  
+  expectedCashAmount Decimal     @default(0.0) @map("expected_cash_amount") @db.Decimal(14, 4)
+  actualCashAmount   Decimal?    @map("actual_cash_amount") @db.Decimal(14, 4)
+  cashDiscrepancy    Decimal?    @map("cash_discrepancy") @db.Decimal(14, 4) // actual - expected
+  closingNotes       String?     @map("closing_notes")
+  approvedByUserId   String?     @map("approved_by_user_id")
+
+  branch             Branch      @relation(fields: [branchId], references: [id])
+  terminal           Terminal    @relation(fields: [terminalId], references: [id])
+  cashier            User        @relation("ShiftCashier", fields: [cashierUserId], references: [id])
+  approvedBy         User?       @relation("ShiftManager", fields: [approvedByUserId], references: [id])
+
+  invoices           Invoice[]
+  cashMovements      CashMovement[]
+
+  @@index([branchId, terminalId, status])
+  @@map("cash_shifts")
+}
+
+model CashMovement {
+  id          String           @id @default(uuid())
+  cashShiftId String           @map("cash_shift_id")
+  userId      String           @map("user_id")
+  type        CashMovementType
+  amount      Decimal          @db.Decimal(14, 4)
+  reason      String
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  shift       CashShift        @relation(fields: [cashShiftId], references: [id], onDelete: Cascade)
+  user        User             @relation(fields: [userId], references: [id])
+
+  @@index([cashShiftId])
+  @@map("cash_movements")
+}
+
+// -------------------------------------------------------------
+// 7. Audit & Overrides Domain
+// -------------------------------------------------------------
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  branchId       String   @map("branch_id")
+  userId         String   @map("user_id")
+  terminalId     String?  @map("terminal_id")
+  action         String   // e.g. "INVOICE_CANCELLED", "DISCOUNT_OVERRIDE", "SHIFT_CLOSED"
+  resourceType   String   @map("resource_type") // e.g. "INVOICE", "CASH_SHIFT", "MENU_ITEM"
+  resourceId     String?  @map("resource_id")
+  beforeStateJson String?  @map("before_state_json")
+  afterStateJson  String?  @map("after_state_json")
+  reason         String?
+  supervisorUserId String? @map("supervisor_user_id")
+  ipAddress      String?  @map("ip_address")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  branch         Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  user           User     @relation("AuditUser", fields: [userId], references: [id])
+  supervisor     User?    @relation("AuditSupervisor", fields: [supervisorUserId], references: [id])
+  terminal       Terminal? @relation(fields: [terminalId], references: [id])
+
+  @@index([branchId, action])
+  @@index([branchId, createdAt])
+  @@map("audit_logs")
+}
+
+model SupervisorOverride {
+  id                String   @id @default(uuid())
+  actionType        String   @map("action_type") // e.g. "DISCOUNT_EXCEEDED", "BILL_CANCEL", "PRICE_OVERRIDE"
+  requestedByUserId String   @map("requested_by_user_id")
+  approvedByUserId  String   @map("approved_by_user_id")
+  reason            String
+  overrideToken     String   @unique @map("override_token")
+  isUsed            Boolean  @default(false) @map("is_used")
+  usedAt            DateTime? @map("used_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  requestedBy       User     @relation("OverrideCashier", fields: [requestedByUserId], references: [id])
+  approvedBy        User     @relation("OverrideManager", fields: [approvedByUserId], references: [id])
+
+  @@map("supervisor_overrides")
+}
+
+// -------------------------------------------------------------
+// 8. System Settings & Idempotency Domain
+// -------------------------------------------------------------
+
+model SystemSetting {
+  id          String   @id @default(uuid())
+  branchId    String   @map("branch_id")
+  settingKey  String   @map("setting_key")
+  settingValue String  @map("setting_value")
+  description String?
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  branch      Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, settingKey])
+  @@map("system_settings")
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(uuid())
+  key          String   @unique
+  requestPath  String   @map("request_path")
+  responseCode Int      @map("response_code")
+  responseBody String   @map("response_body")
+  createdAt    DateTime @default(now()) @map("created_at")
+  expiresAt    DateTime @map("expires_at")
+
+  @@map("idempotency_records")
+}
